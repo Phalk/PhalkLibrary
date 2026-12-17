@@ -58,7 +58,8 @@ const PluginEntryPointMain = () => ({default: function start() {
   const officialIcons=new Map(), officialInflight=new Map(), officialRetry=new Map();
   let officialSchemaModule;
   const officialCachePrefix='PhalkLocalAchievements.officialIcons.v1.';
-  let selectedScan, eligibleAt=0, eligibleIds=[];
+  const templateCachePrefix='PhalkLocalAchievements.steamTemplates.v1.';
+  let selectedScan;
   const releaseTime=value=>Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value||'')?value+'T12:00:00':value||'');
   let runningTimer, toastStore;
   const runningSessions=new Map();
@@ -247,7 +248,7 @@ const PluginEntryPointMain = () => ({default: function start() {
 // ================================================================
 // BEGIN: PhalkLibrary / Links, metadata and selection
 // ================================================================
-  function acceptLinks(value){if(!value||typeof value!=='object')return;for(const id of new Set([...Object.keys(steamLinks),...Object.keys(value)])){if(JSON.stringify(steamLinks[id])!==JSON.stringify(value[id])){restoreMetadata(Number(id));metadata.delete(Number(id));metadataRetry.delete(Number(id));}}steamLinks=value;cacheWrite(cachedLinksKey,value);refreshOfficialIcons();if(linksReady)scheduleControllerSync();}
+  function acceptLinks(value){if(!value||typeof value!=='object')return;let changed=false;for(const id of new Set([...Object.keys(steamLinks),...Object.keys(value)])){if(JSON.stringify(steamLinks[id])!==JSON.stringify(value[id])){changed=true;restoreMetadata(Number(id));metadata.delete(Number(id));metadataRetry.delete(Number(id));}}steamLinks=value;cacheWrite(cachedLinksKey,value);refreshOfficialIcons();if(linksReady)scheduleControllerSync();const id=Number(viewedApp())>>>0;if(changed&&id>=0x80000000&&linked(id)?.steam_appid){scanDue.delete(String(id));scan(true);}}
   async function loadLinks(){const state=await rpc('GetSteamLinks');if(state?.error)throw Error(state.error);acceptLinks(state?.links);return steamLinks;}
   function publishLibraryData(){publishNativeActivity?.(viewedApp());}
   function mediaKey(link){return igdbPrefix+'media.native.'+encodeURIComponent(String(link.igdb_id||matchName(link.overrides?.name||link.name)));}
@@ -392,55 +393,9 @@ const PluginEntryPointMain = () => ({default: function start() {
   }
   function watchSelectedShortcut(){
     if(stopped)return;clearTimeout(panelTimer);
-    try{const id=viewedApp();if(lastSelection!==id){lastSelection=id;if(id>=0x80000000){prepareSelected(id,true);const info=immediateInfo(id);if(info&&!officialApp(id))applyMetadata(id,info,false);installNativeActivity();installCommunityLoader();retryCommunityData(id);publishLibraryData();priorityPending=true;refreshOfficialIcons();scan();refreshViewedMetadata();refreshViewedEpic();if(linksReady)autoLinkViewed(true);}}}
+    try{const id=viewedApp();if(lastSelection!==id){lastSelection=id;if(id>=0x80000000){prepareSelected(id,true);const info=immediateInfo(id);if(info&&!officialApp(id))applyMetadata(id,info,false);installNativeActivity();installCommunityLoader();retryCommunityData(id);publishLibraryData();priorityPending=true;refreshOfficialIcons();scan();refreshViewedMetadata();if(linksReady)autoLinkViewed(true);}}}
     catch(e){log('Selected shortcut',e);}finally{if(!stopped)panelTimer=setTimeout(watchSelectedShortcut,100);}
   }
-// ================================================================
-// BEGIN: EpicAchievements / Epic sources
-// ================================================================
-  let epicTimer, epicPromise, epicCache, epicViewed, epicViewedAt=0, epicBusy=false;
-  let epicCacheAt=0, mappingAt=0, mappingCache=new Map();
-  function epicMapping() {
-    if (Date.now()-mappingAt<5000) return mappingCache;
-    try { mappingCache=new Map(Object.entries(JSON.parse(localStorage.getItem('epic-games:app-ids:v1') || '{}')).map(([key, id]) => [Number(id) >>> 0, key])); mappingAt=Date.now(); return mappingCache; }
-    catch { mappingAt=0; return new Map(); }
-  }
-  function epicAllowed(id, map, cache) {
-    const plugin = window.PLUGIN_LIST?.['epic-games'], name = map.get(id);
-    let isEpic = !!name;
-    try { isEpic ||= plugin?.IsEpicApp?.(id) === true; } catch { return false; }
-    if (!isEpic) return true;
-    if (!name || !cache) return false;
-    let data;
-    try { const fn = plugin?.AchievementStore; data = (fn?.__cartridgesEpicOriginal ?? fn)?.call(plugin, 'GetMyAchievements', id)?.data; } catch { return false; }
-    if (data && ['achieved','unachieved','hidden'].some(k => Object.keys(data[k] || {}).length)) return false;
-    const item = cache[name] || Object.values(cache).find(x => x?.app_name === name);
-    return !!item && item.total === 0;
-  }
-  function mayPublish(id,row,map,cache) {
-    if(row?.source!=='epic')return epicAllowed(id,map,cache);
-    const name=map.get(id), item=name && (cache?.[name] || Object.values(cache||{}).find(x=>x?.app_name===name));
-    if(!name||window.PLUGIN_LIST?.['steam-cartridges']||window.SteamCartridges?.version)return false;
-    // Epic's own achievement store contains the same data, not a competing native Steam schema.
-    // Its presence must not prevent publishing the Epic row into Steam's achievement queries.
-    if(row.cachedEpicName&&row.cachedEpicName!==name)return false;
-    return item?Number(item.total)>0:row.cachedEpicName===name;
-  }
-  async function readEpicCache() {
-    if (!window.PLUGIN_LIST?.['epic-games']&&!epicMapping().size) return undefined;
-    if (epicCache && Date.now()-epicCacheAt<30000) return epicCache;
-    if (!epicPromise) {
-      const user=account;
-      epicPromise = rpc('EpicSummary').then(data => {
-        if(account===user&&data&&!data.error&&Object.keys(data).length){epicCache=data;epicCacheAt=Date.now();}
-      }, () => {}).finally(() => { epicPromise = undefined; });
-    }
-    await Promise.race([epicPromise, new Promise(resolve => setTimeout(resolve,2000))]);
-    return epicCache;
-  }
-// ================================================================
-// END: EpicAchievements / Epic sources
-// ================================================================
 // ================================================================
 // END: PhalkLibrary / Links, metadata and selection
 // ================================================================
@@ -480,10 +435,10 @@ const PluginEntryPointMain = () => ({default: function start() {
         }
         if (!Array.isArray(queryKey)||queryKey[0]!=='achievements') return;
         const key = JSON.stringify(queryKey), value = pinned.get(key);
-        if (!value || !rows.has(value.id) || !mayPublish(value.id,rows.get(value.id),epicMapping(),epicCache)) return;
+        if (!value || !rows.has(value.id)) return;
         if (event.query?.state?.data===value.data || JSON.stringify(event.query?.state?.data) === value.text) return;
         const now = Date.now(); if (now - value.start > 10000) { value.start = now; value.count = 0; }
-        if (++value.count <= 5) queueMicrotask(() => { try { if (!stopped && pinned.get(key)===value && rows.has(value.id) && mayPublish(value.id,rows.get(value.id),epicMapping(),epicCache)) client.setQueryData(value.key, value.data); } catch {} });
+        if (++value.count <= 5) queueMicrotask(() => { try { if (!stopped && pinned.get(key)===value && rows.has(value.id)) client.setQueryData(value.key, value.data); } catch {} });
       });
       subscriptions.set(client, off);
     } catch {}
@@ -529,7 +484,7 @@ const PluginEntryPointMain = () => ({default: function start() {
   }
   function nativeActivityData(id,base){
     const row=rows.get(id),actor=window.friendStore?.currentUserSteamID||window.appStore?.m_cm?.steamid;
-    const user=actor?.ConvertTo64BitString?.(),valid=!!user&&row?.achievements?.length&&mayPublish(id,row,epicMapping(),epicCache);
+    const user=actor?.ConvertTo64BitString?.(),valid=!!user&&row?.achievements?.length;
     const link=linked(id),isLocal=!officialApp(id)&&link?.igdb_id,matching=map=>isLocal&&String(map.get(id)?.game)===String(link.igdb_id)?map.get(id).items||[]:[],events=[...matching(igdbEvents),...matching(igdbHighlights)];
     if(!valid&&!events.length&&base)return base;
     const days=new Map(),source=base?.m_mapActivityByDay;
@@ -583,7 +538,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     }catch{}
   }
   function installNativeActivity(){
-    if(activityDispose||window.PLUGIN_LIST?.['steam-cartridges']||window.SteamCartridges?.version)return;
+    if(activityDispose)return;
     const api=window.MILLENNIUM_API;let store;
     if(webpack)try{store=webpack(15983)?.yX;}catch{}
     store=store||window.appActivityStore||globalThis.appActivityStore;
@@ -825,13 +780,13 @@ const PluginEntryPointMain = () => ({default: function start() {
     return native=>officialSchemaModule.zt(transport,native,'english');
   }
   function publishOfficialRow(id,available){
-    const row=rows.get(id),user=window.friendStore?.currentUserSteamID?.ConvertTo64BitString?.();if(!row||!user||!mayPublish(id,row,epicMapping(),epicCache))return;
+    const row=rows.get(id),user=window.friendStore?.currentUserSteamID?.ConvertTo64BitString?.();if(!row||!user)return;
     const old=schemaCache.get(id),q=compiledRow(id,user,row);if(old===q)return;
     for(const client of available)for(const entry of q.entries)setQuery(client,entry);
   }
   function refreshOfficialIcons(available){
     if(stopped)return;
-    const id=viewedApp(),row=rows.get(id);if(!row||!row.achievements.length||!mayPublish(id,row,epicMapping(),epicCache))return;
+    const id=viewedApp(),row=rows.get(id);if(!row||!row.achievements.length)return;
     const native=row.source==='retroachievements'?undefined:officialApp(id),record=getOfficial(native),old=schemaCache.get(id);
     if(old&&(old.native!==native||old.official!==record))publishOfficialRow(id,available||queryClients());
     if(!native||officialInflight.has(native)||Date.now()<(officialRetry.get(native)||0))return;
@@ -858,6 +813,63 @@ const PluginEntryPointMain = () => ({default: function start() {
       log('Official achievement icons',native,items.filter(a=>a[2]||a[3]).length);
     }).catch(e=>{officialRetry.set(native,Date.now()+30000);log('Official achievement icons unavailable',native,e);}).finally(()=>officialInflight.delete(native));
     officialInflight.set(native,task);
+  }
+  async function steamTemplateRow(id){
+    let native=officialApp(id);
+    if(!native){
+      const app=window.appStore?.GetAppOverviewByAppID?.(id)||window.appStore?.m_mapApps?.get(id|0);
+      const term=String(linked(id)?.overrides?.name||linked(id)?.name||app?.display_name||app?.strDisplayName||'').trim();
+      if(!term){log('Cannot search Steam achievements without a game title',id);return;}
+      let result;try{result=await rpc('SearchSteamGames',{term});}catch(error){log('Steam game search failed for achievement template',term,error);}
+      if(result?.error)log('Steam game search failed for achievement template',term,result.error);
+      const matches=[...new Map(itemsOf(result).filter(item=>matchName(item.name)===matchName(term)&&Number(item.appid)>0&&Number(item.appid)<0x80000000).map(item=>[Number(item.appid),item])).values()];
+      if(matches.length===1)native=Number(matches[0].appid);
+      if(!native){
+        let igdbId=Number(linked(id)?.igdb_id)||0;
+        if(!igdbId){
+          const found=await searchIgdb(term),equivalents=matchIgdb(found,term);
+          if(equivalents.length===1)igdbId=Number(equivalents[0].id)||0;
+        }
+        if(igdbId){const equivalent=await rpc('GetIgdbSteamAppId',{game_id:igdbId});native=Number(equivalent?.appid)||0;if(equivalent?.error)log('IGDB Steam equivalent lookup',term,equivalent.error);}
+      }
+      if(!native){log('No unique Steam equivalent found for achievement template',term);return;}
+    }
+    const key=templateCachePrefix+native,now=Date.now();let cached;
+    try{cached=JSON.parse(localStorage.getItem(key)||'null');}catch{}
+    let items=Array.isArray(cached?.items)?cached.items:undefined;
+    if(!items?.length||now-(Number(cached.at)||0)>=7*86400000){
+      try{
+        let schema;
+        for(const suffix of ['schema_v2','schema']){
+          const query=['achievements',native,suffix];
+          for(const client of queryClients()){
+            const state=client.getQueryState?.(query),value=state?.data??client.getQueryData?.(query);
+            if(Array.isArray(value?.groups)){schema=value;break;}
+          }
+          if(schema)break;
+        }
+        if(!schema){
+          try{const fetch=nativeSchemaFetcher();if(fetch)schema=await fetch(native);}catch(error){log('Steam client schema request failed',native,error);}
+        }
+        if(!Array.isArray(schema?.groups)||!schema.groups.some(group=>Array.isArray(group.achievements)&&group.achievements.length)){
+          try{const downloaded=await rpc('GetSteamAchievementSchema',{appid:native});if(!downloaded?.error)schema=downloaded;else log('Public Steam schema request failed',native,downloaded.error);}catch(error){log('Public Steam schema request failed',native,error);}
+        }
+        if(stopped||!Array.isArray(schema?.groups)||!schema.groups.some(group=>Array.isArray(group.achievements)&&group.achievements.length)){log('Steam returned no achievement schema',native);return items?.length?steamTemplateFromItems(id,native,items):undefined;}
+        const names=officialFromSchema({...schema,appid:schema.appid??native});
+        items=schema.groups.flatMap(group=>Array.isArray(group.achievements)?group.achievements:[]).map(a=>{
+          const official=names.find(item=>apiKey(item[0])===apiKey(a.api_name));
+          return {id:String(a.api_name||''),name:String(a.name||''),description:String(a.description||''),hidden:!!a.hidden,
+            icon:official?.[2],icon_locked:official?.[3]};
+        }).filter(item=>item.id&&item.name);
+        if(items.length){try{localStorage.setItem(key,JSON.stringify({at:now,items}));}catch{}}else log('Steam achievement schema contains no named achievements',native);
+      }catch(error){log('Steam achievement template unavailable',native,error);}
+    }
+    return items?.length?steamTemplateFromItems(id,native,items):undefined;
+  }
+  function steamTemplateFromItems(id,native,items){
+    const app=window.appStore?.GetAppOverviewByAppID?.(id)||window.appStore?.m_mapApps?.get(id|0);
+    return {appid:String(id),source:'steam-template',key:String(native),title:app?.display_name||app?.strDisplayName||linked(id)?.name||'Steam achievements',
+      manualEligible:true,achievements:items.map(item=>({...item})),unlocks:{}};
   }
   function fallbackIcon(id, rarity, locked, icon) {
     if (!icon) return undefined;
@@ -922,10 +934,9 @@ const PluginEntryPointMain = () => ({default: function start() {
       retryCommunityData(viewedApp());
       publishNativeActivity?.(viewedApp());
       if(!rows.size)return;
-      const user=window.friendStore?.currentUserSteamID?.ConvertTo64BitString?.(), available=queryClients(), map=epicMapping();
+      const user=window.friendStore?.currentUserSteamID?.ConvertTo64BitString?.(), available=queryClients();
       const indexes=new Map(); for (const client of available) if(typeof client.getQueryState!=='function')try { indexes.set(client,new Map(client.getQueryCache().getAll().filter(q=>q.queryKey?.[0]==='achievements').map(q=>[JSON.stringify(q.queryKey),q]))); } catch {}
       for (const [id,row] of [...rows].sort((a,b)=>Number(b[0]===viewedApp())-Number(a[0]===viewedApp()))) {
-        if (!mayPublish(id,row,map,epicCache)) continue;
         const q=compiledRow(id,user,row);
         for(const client of available)for(const value of q.entries)setQuery(client,value,indexes.get(client));
         const progress=window.appAchievementProgressCache?.m_achievementProgress?.mapCache;
@@ -934,6 +945,44 @@ const PluginEntryPointMain = () => ({default: function start() {
       refreshOfficialIcons(available);
     } catch (e) { console.warn('[PhalkLocalAchievements] native cache',e); }
     finally{if(!stopped)nativeTimer=setTimeout(updateNative,activityDispose && (!linked(viewedApp()) || communityLoaders.size)?30000:1000);}
+  }
+  function manualUnlockedAt(value){
+    const date=new Date((Number(value)||0)*1000);if(!Number.isFinite(date.getTime()))return '';
+    const pad=n=>String(n).padStart(2,'0');
+    return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  function setManualAchievement(appid,achievementId,unlocked,when){
+    const id=Number(appid)>>>0,row=rows.get(id);
+    if(row?.source!=='steam-template'||row.manualEligible!==true)return false;
+    const unlocks={...(row.unlocks||{})};
+    if(!unlocked)delete unlocks[achievementId];
+    else {const time=when?new Date(when).getTime():Date.now();unlocks[achievementId]=Number.isFinite(time)?Math.floor(time/1000):Math.floor(Date.now()/1000);}
+    const next={...row,unlocks};rows.set(id,next);persistRow(account,id,next);schemaCache.delete(id);runningSessions.delete(id);
+    clearTimeout(nativeTimer);updateNative();publishLibraryData();return true;
+  }
+  function ManualAchievementPropertiesPanel({appid}){
+    const React=window.SP_REACT,h=React.createElement,id=Number(appid)>>>0;
+    const [,refresh]=React.useState(0);const ui=useSettingsUI();
+    React.useEffect(()=>{
+      let active=true;
+      prepareSelected(id,true);restoreRow(id);
+      if((!rows.has(id)||rows.get(id)?.manualEligible===true)&&viewedApp()===id)scan(true);
+      const timer=setInterval(()=>{if(active)refresh(value=>value+1);},500);
+      return()=>{active=false;clearInterval(timer);};
+    },[id]);
+    const row=rows.get(id);
+    if(!row||row.source!=='steam-template'||row.manualEligible!==true)return ui.section('Manual Achievements',
+      ui.status('This editor is available only when no local, GOG, or RetroAchievements set was found and an exact Steam achievement list was cached.'));
+    const items=[...row.achievements].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    return ui.section('Manual Achievements',
+      ui.status('These are cached definitions from the linked Steam game. Your manual unlock states are saved for this shortcut.'),
+      ...items.map(item=>{
+        const earned=Object.hasOwn(row.unlocks||{},item.id),value=earned?manualUnlockedAt(row.unlocks[item.id]):'';
+        return h('div',{key:item.id,style:{display:'grid',gridTemplateColumns:'minmax(0,1fr) auto',gap:'8px',alignItems:'center',padding:'8px 0',borderBottom:'1px solid rgba(255,255,255,.12)'}},
+          h('div',null,h('strong',null,item.name),item.description?ui.status(item.description):null),
+          ui.toggle('Unlocked',earned,checked=>{if(setManualAchievement(id,item.id,checked,value))refresh(n=>n+1);}),
+          earned?ui.text('Unlocked at',value,next=>{if(setManualAchievement(id,item.id,true,next))refresh(n=>n+1);},{type:'datetime-local'}):null);
+      }));
   }
 // ================================================================
 // END: LocalAchievements / Icon resolution and native cache publication
@@ -973,7 +1022,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     metadataOriginal.delete(id);
   }
   function applyMetadata(id,info,notify=true,providedData){
-    if(officialApp(id)||window.PLUGIN_LIST?.['steam-cartridges']||window.SteamCartridges?.version)return false;
+    if(officialApp(id))return false;
     const store=window.appDetailsStore,app=providedData||store?.GetAppData?.(id)||store?.GetAppData?.(id|0);if(!app)return false;
     const overview=window.appStore?.GetAppOverviewByAppID?.(id),old=metadataOriginal.get(id);
     if(old&&old.data===app&&old.signature===JSON.stringify(info)&&app.descriptionsData===old.writtenDescriptions&&app.associationData===old.writtenAssociations)return true;
@@ -1007,39 +1056,6 @@ const PluginEntryPointMain = () => ({default: function start() {
     }finally{if(!stopped){clearTimeout(linkTimer);linkTimer=setTimeout(refreshViewedMetadata,3000);}}
   }
 // ================================================================
-// BEGIN: EpicAchievements / Selected game progress
-// ================================================================
-  function epicRow(id,name,data){
-    const items=[],unlocks={};
-    for(const a of Object.values(data?.achievements||{})){
-      if(!a?.id||!a?.name)continue;
-      items.push({id:String(a.id),name:a.name,description:a.description||'',icon:a.icon,icon_locked:a.icon_locked,hidden:!!a.hidden,global_pct:Number.isFinite(Number(a.rarity))?Number(a.rarity):undefined});
-      if(a.unlocked)unlocks[String(a.id)]=activityTime(a.unlocked_at);
-    }
-    return items.length?{appid:String(id),source:'epic',achievements:items,unlocks,cachedEpicName:name}:undefined;
-  }
-  async function refreshViewedEpic(){
-    if(stopped||epicBusy)return;
-    clearTimeout(epicTimer);epicBusy=true;let attemptedId,attemptedAccount,changed=false;
-    try{
-      if(window.PLUGIN_LIST?.['steam-cartridges'] || window.SteamCartridges?.version)return;
-      const user=prepareSelected(),id=viewedApp(),name=id&&epicMapping().get(id); if(!name)return;
-      if(epicViewed===id && Date.now()-epicViewedAt<60000)return;attemptedId=id;attemptedAccount=user;
-      const summary=await readEpicCache();
-      if(stopped||account!==user)return;
-      const item=summary?.[name]||Object.values(summary||{}).find(x=>x?.app_name===name);
-      if(!item||Number(item.total)<=0)return;
-      const data=await rpc('EpicAchievementSet',{name});
-      if(stopped || account!==user || epicMapping().get(id)!==name || !data || typeof data!=='object')return;
-      const row=epicRow(id,name,data);if(row){epicViewed=id;epicViewedAt=Date.now();persistRow(user,id,row,name);const old=rows.get(id);if(!sameRow(old,row)||old?.cachedEpicName!==name){rows.set(id,row);changed=true;clearTimeout(nativeTimer);updateNative();}}
-      const epicRows=[...rows].filter(([,r])=>r.source==='epic');while(epicRows.length>10){const [old]=epicRows.shift();rows.delete(old);restoredRows.delete(old);schemaCache.delete(old);for(const [key,value] of pinned)if(value.id===old)pinned.delete(key);}
-    }catch(e){console.warn('[PhalkLocalAchievements] Epic achievements',e);}
-    finally{epicBusy=false;if(attemptedId&&!stopped&&account===attemptedAccount&&(changed||!activityAttempted.has(attemptedId))){activityAttempted.add(attemptedId);publishLibraryData();}if(!stopped)epicTimer=setTimeout(refreshViewedEpic,2000);}
-  }
-// ================================================================
-// END: EpicAchievements / Selected game progress
-// ================================================================
-// ================================================================
 // BEGIN: LocalAchievements / Scanning, progress and notifications
 // ================================================================
   function sameRow(a,b){
@@ -1049,13 +1065,13 @@ const PluginEntryPointMain = () => ({default: function start() {
     const x=a.unlocks||{},y=b.unlocks||{};return Object.keys(x).length===Object.keys(y).length&&Object.keys(y).every(k=>Object.hasOwn(x,k)&&x[k]===y[k]);
   }
   function rowKey(user,id){return rowPrefix+user+'.'+id;}
-  function persistRow(user,id,row,epicName){if(row?.source==='retroachievements'){try{localStorage.removeItem(rowKey(user,id));}catch{}return;}if(user&&id>=0x80000000&&row?.achievements?.length)cacheWrite(rowKey(user,id),{at:Date.now(),row,epicName});}
+  function persistRow(user,id,row){if(row?.source==='retroachievements'){if(user&&id>=0x80000000&&row?.achievements?.length)try{localStorage.setItem(templateCachePrefix+'retro:'+user+'.'+id,JSON.stringify({at:Date.now(),source:row.source,items:row.achievements}));}catch{}try{localStorage.removeItem(rowKey(user,id));}catch{}return;}if(user&&id>=0x80000000&&row?.achievements?.length)cacheWrite(rowKey(user,id),{at:Date.now(),row});}
   function migrateRows(user,apps){
     const key='PhalkLocalAchievements.rows.v1.'+user,old=cacheRead(key);
     if(!Array.isArray(old?.rows))return;
     let complete=true;
     for(const row of old.rows){const id=Number(row?.appid)>>>0;
-      if(id<0x80000000||!(apps.has(id)||apps.has(id|0))||['epic','retroachievements'].includes(row.source)||!row.achievements?.length)continue;
+      if(id<0x80000000||!(apps.has(id)||apps.has(id|0))||!['phalk-local','gog'].includes(row.source)||!row.achievements?.length)continue;
       if(!cacheRead(rowKey(user,id)))complete=cacheWrite(rowKey(user,id),{at:old.at,row})&&complete;
     }
     if(complete)try{localStorage.removeItem(key);}catch{}
@@ -1064,21 +1080,16 @@ const PluginEntryPointMain = () => ({default: function start() {
     if(!account||id<0x80000000||restoredRows.has(id))return false;
     restoredRows.add(id);
     const entry=cacheRead(rowKey(account,id)),row=entry?.row;
-    if(!row?.achievements?.length||row.source==='retroachievements'||(Number(row.appid)>>>0)!==id)return false;
-    const map=epicMapping();
-    if(row.source==='epic'){
-      if(!entry.epicName||entry.epicName!==map.get(id)||window.PLUGIN_LIST?.['steam-cartridges']||window.SteamCartridges?.version){if(!map.has(id))restoredRows.delete(id);return false;}
-      row.cachedEpicName=entry.epicName;
-    }
+    if(!row?.achievements?.length||!(['phalk-local','gog'].includes(row.source)||(row.source==='steam-template'&&row.manualEligible===true))||(Number(row.appid)>>>0)!==id)return false;
     if(rows.has(id))return false;
     rows.set(id,row);
-    if(row.source!=='epic')scanDue.set(String(id),Math.min(Date.now()+60000,(Number(entry.at)||0)+60000));
+    scanDue.set(String(id),Math.min(Date.now()+60000,(Number(entry.at)||0)+60000));
     return true;
   }
   function prepareSelected(id=viewedApp(),silent=false){
     const apps=window.appStore?.m_mapApps,user=(window.friendStore?.currentUserSteamID||window.appStore?.m_cm?.steamid)?.GetAccountID?.();
     if(!apps?.size||!user)return;
-    if(account!==user){for(const id of rows.keys())removeRetroRow(id);retroSettingsGeneration++;runningSessions.clear();rows.clear();pinned.clear();schemaCache.clear();scanDue.clear();restoredRows.clear();activityAttempted.clear();account=user;eligibleAt=0;selectedScan=undefined;epicViewed=undefined;epicCache=undefined;epicCacheAt=0;migrateRows(user,apps);}
+    if(account!==user){for(const id of rows.keys())removeRetroRow(id);retroSettingsGeneration++;runningSessions.clear();rows.clear();pinned.clear();schemaCache.clear();scanDue.clear();restoredRows.clear();activityAttempted.clear();account=user;selectedScan=undefined;migrateRows(user,apps);}
     if(id>=0x80000000&&(apps.has(id)||apps.has(id|0))&&restoreRow(id)){
       clearTimeout(nativeTimer);
       if(silent)nativeTimer=setTimeout(updateNative,0);
@@ -1139,7 +1150,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     const ids=[...new Set([...apps].map(([key,app])=>Number(app?.appid??key)>>>0))]
       .filter(id=>id>=0x80000000);
     function candidate(id,row) {
-      if (['epic','retroachievements'].includes(row?.source) || !Array.isArray(row?.achievements)) return;
+      if (row?.source==='retroachievements' || row?.manualEligible===true || !Array.isArray(row?.achievements)) return;
       const items=row.achievements.filter(item=>item?.id&&item.name&&!item.hidden);
       if (items.length) return {id,row,items};
     }
@@ -1169,7 +1180,7 @@ const PluginEntryPointMain = () => ({default: function start() {
   }
   function observeRunningRow(id,row,session){
     const unlocked=new Set(Object.keys(row.unlocks||{}));
-    const identity=String(row.source)+'|'+String(row.key||row.cachedEpicName||'');
+    const identity=String(row.source)+'|'+String(row.key||'');
     if(session.identity!==identity){session.identity=identity;session.seen=new Set(unlocked);session.known=new Set(row.achievements.map(a=>String(a.id)));return [];}
     const fresh=[];
     for(const a of row.achievements){const key=String(a.id);if(unlocked.has(key)&&!session.seen.has(key)&&session.known.has(key))fresh.push(a);session.known.add(key);}
@@ -1184,10 +1195,8 @@ const PluginEntryPointMain = () => ({default: function start() {
       if(!running.size)return;
       const user=prepareSelected(0,true);if(!user)return;
       if(busy){delay=250;return;}
-      const map=epicMapping(),cache=epicCache;
-      const ids=[...running].filter(id=>epicAllowed(id,map,cache));
-      const epicIds=[...running].filter(id=>map.has(id)&&!ids.includes(id)&&!window.PLUGIN_LIST?.['steam-cartridges']&&!window.SteamCartridges?.version);
-      const tracked=[...ids,...epicIds];
+      const ids=[...running];
+      const tracked=ids;
       for(const id of runningSessions.keys())if(!tracked.includes(id))runningSessions.delete(id);
       if(!tracked.length)return;
       for(const id of tracked)if(!runningSessions.has(id))runningSessions.set(id,{});
@@ -1195,22 +1204,17 @@ const PluginEntryPointMain = () => ({default: function start() {
       busy=true;
       const retroGeneration=retroSettingsGeneration;
       try{
-        const result=ids.length?await rpc('ScanLocal',{payload:JSON.stringify({account:String(user),ids:ids.map(String),running:true})}):[];
-        for(const id of epicIds){
-          if(stopped||account!==user||!runningShortcuts().has(id))break;
-          const name=map.get(id);try{const data=await rpc('EpicAchievementSet',{name}),row=epicRow(id,name,data);if(row&&Array.isArray(result))result.push(row);}catch(e){console.warn('[PhalkLocalAchievements] running Epic achievements',e);}
-        }
+        const result=await rpc('ScanLocal',{payload:JSON.stringify({account:String(user),ids:ids.map(String),running:true})});
         if(stopped||account!==user||(window.friendStore?.currentUserSteamID||window.appStore?.m_cm?.steamid)?.GetAccountID?.()!==user||!Array.isArray(result))return;
-        const active=runningShortcuts(),currentMap=epicMapping(),toasts=[],found=new Set();let changed=false;
+        const active=runningShortcuts(),toasts=[],found=new Set();let changed=false;
         for(const row of result){const id=Number(row?.appid)>>>0,session=sessions.get(id);
           if(row?.source==='retroachievements'&&retroGeneration!==retroSettingsGeneration)continue;
-          if(!session||session!==runningSessions.get(id)||!active.has(id)||!mayPublish(id,row,currentMap,epicCache)||!row?.achievements?.length)continue;
+          if(!session||session!==runningSessions.get(id)||!active.has(id)||!row?.achievements?.length)continue;
           found.add(id);
           for(const a of observeRunningRow(id,row,session)){
-            // The Epic plugin may already display its own achievement notifications.
-            if(qolSettings.achievementToasts&&(row.source!=='epic'||!window.PLUGIN_LIST?.['epic-games']))toasts.push([id,row,a]);
+            if(qolSettings.achievementToasts)toasts.push([id,row,a]);
           }
-          if(!sameRow(rows.get(id),row)){rows.set(id,row);persistRow(user,id,row,row.cachedEpicName);changed=true;}
+          if(!sameRow(rows.get(id),row)){rows.set(id,row);persistRow(user,id,row);changed=true;}
           scanDue.set(String(id),Date.now()+60000);
         }
         if(retroGeneration===retroSettingsGeneration)for(const id of ids)if(active.has(id)&&!found.has(id))changed=removeRetroRow(id)||changed;
@@ -1227,45 +1231,44 @@ const PluginEntryPointMain = () => ({default: function start() {
       const apps=window.appStore?.m_mapApps;
       const user=(window.friendStore?.currentUserSteamID || window.appStore?.m_cm?.steamid)?.GetAccountID?.();
       if (!apps || !user) return;
-      const epic=window.PLUGIN_LIST?.['epic-games'];
-      if (epic && typeof epic.IsEpicApp!=='function') return;
       if(account!==user)return;
       const selected=String(viewedApp()||''),now=Date.now(), changed=selected!==selectedScan;
       selectedScan=selected;
-      const map=epicMapping();
-      // A newly opened shortcut goes first, independently of the background cursor.
       const candidate=Number(selected)>>>0, isShortcut=candidate>=0x80000000&&(apps.has(candidate)||apps.has(candidate|0));
-      let cache=epicCache;
-      if((!eligibleAt||now-eligibleAt>=30000)&&!(isShortcut&&!map.has(candidate)&&epicAllowed(candidate,map,cache)&&(force||changed||now>=(scanDue.get(selected)||0)))){
-        cache=await readEpicCache();if(stopped||account!==user)return;
-        eligibleIds=[];for(const [key,app] of apps){const id=Number(app?.appid??key)>>>0;if(id>=0x80000000&&epicAllowed(id,map,cache))eligibleIds.push(String(id));}
-        eligibleIds.sort((a,b)=>Number(map.has(Number(a)))-Number(map.has(Number(b)))||a.localeCompare(b));eligibleAt=Date.now();cursor=eligibleIds.length?cursor%eligibleIds.length:0;
-      }
       const batch=[],running=runningShortcuts();
-      if(!running.has(candidate)&&isShortcut&&epicAllowed(candidate,map,cache)&&(force||now>=(scanDue.get(selected)||0)||changed&&!rows.has(candidate)))batch.push(selected);
-      // Small background batches leave room for other Millennium RPCs. The first pass never re-scans discovered games.
+      if(isShortcut&&(force||now>=(scanDue.get(selected)||0)||changed&&(!rows.has(candidate)||rows.get(candidate)?.manualEligible===true)))batch.push(selected);
       let hydrated=false;
       if(!batch.length){
-        for(let n=0;n<Math.min(eligibleIds.length,12)&&batch.length<3;n++){
-          const id=eligibleIds[cursor%eligibleIds.length];cursor=(cursor+1)%eligibleIds.length;
+        const eligible=[];
+        for(const [key,app] of apps){const id=Number(app?.appid??key)>>>0;if(id>=0x80000000)eligible.push(String(id));}
+        eligible.sort((a,b)=>a.localeCompare(b));
+        if(eligible.length)for(let n=0;n<Math.min(eligible.length,12)&&batch.length<3;n++){
+          const id=eligible[cursor%eligible.length];cursor=(cursor+1)%eligible.length;
           hydrated=restoreRow(Number(id))||hydrated;
-          if(!running.has(Number(id))&&(force||now>=(scanDue.get(id)||0))&&epicAllowed(Number(id),map,cache))batch.push(id);
+          if(!running.has(Number(id))&&(force||now>=(scanDue.get(id)||0)))batch.push(id);
         }
       }
       if(hydrated){clearTimeout(nativeTimer);updateNative();publishLibraryData();}
       if(!batch.length){delay=2000;return;}
       attemptedBatch=batch;attemptedAccount=user;const started=Date.now(),retroGeneration=retroSettingsGeneration;
-      const data=await rpc('ScanLocal',{payload:JSON.stringify({account:String(user),ids:batch,force:force===true})});
+      const data=await rpc('ScanLocal',{payload:JSON.stringify({account:String(user),ids:batch,force:force===true,running:running.has(candidate)&&batch.includes(selected)})});
       if(stopped||account!==user)return;
       if (!Array.isArray(data)) { console.warn('[PhalkLocalAchievements] invalid scanner response');return; }
-      const found=new Set(),nowMap=epicMapping();let count=0;
-      for(const row of data){if(!row||(row.source==='retroachievements'&&retroGeneration!==retroSettingsGeneration))continue;const id=Number(row.appid)>>>0;if(!batch.includes(String(id))||!Array.isArray(row.achievements))continue;found.add(String(id));if(row.achievements.length&&epicAllowed(id,nowMap,epicCache)){persistRow(user,id,row);if(!sameRow(rows.get(id),row)){rows.set(id,row);count++;}}}
+      const found=new Set();let count=0;
+      for(const row of data){if(!row||(row.source==='retroachievements'&&retroGeneration!==retroSettingsGeneration))continue;const id=Number(row.appid)>>>0;if(!batch.includes(String(id))||!Array.isArray(row.achievements)||!row.achievements.length)continue;found.add(String(id));if(['phalk-local','gog','retroachievements'].includes(row.source)){persistRow(user,id,row);if(!sameRow(rows.get(id),row)){rows.set(id,row);count++;}}}
+      const selectedId=Number(selected)>>>0;
+      if(batch.includes(selected)&&!found.has(selected)&&!rows.has(selectedId)&&selectedId>=0x80000000){
+        const template=await steamTemplateRow(selectedId);
+        if(template&&!stopped&&account===user&&viewedApp()===selectedId&&!rows.has(selectedId)){
+          rows.set(selectedId,template);persistRow(user,selectedId,template);schemaCache.delete(selectedId);count++;
+        }
+      }
       if(retroGeneration===retroSettingsGeneration)for(const id of batch){if(!found.has(id)&&removeRetroRow(Number(id)))count++;scanDue.set(id,Date.now()+(found.has(id)?60000:300000));}
       log('Scanned',batch.length,'shortcuts in',Date.now()-started,'ms; changed',count);
       if(count){clearTimeout(nativeTimer);updateNative();publishLibraryData();}
       delay=2000;
     } catch(e) { console.warn('[PhalkLocalAchievements] scan',e);delay=5000; }
-    finally { busy=false;let ready=false;for(const raw of account===attemptedAccount?attemptedBatch:[]){const id=Number(raw)>>>0;if(!epicMapping().has(id)&&!activityAttempted.has(id)){activityAttempted.add(id);ready=true;}}if(ready&&!stopped)publishLibraryData();if(!stopped) scanTimer=setTimeout(scan,priorityPending?0:delay); }
+    finally { busy=false;let ready=false;for(const raw of account===attemptedAccount?attemptedBatch:[]){const id=Number(raw)>>>0;if(!activityAttempted.has(id)){activityAttempted.add(id);ready=true;}}if(ready&&!stopped)publishLibraryData();if(!stopped) scanTimer=setTimeout(scan,priorityPending?0:delay); }
   }
 // ================================================================
 // END: LocalAchievements / Scanning, progress and notifications
@@ -1655,27 +1658,34 @@ const PluginEntryPointMain = () => ({default: function start() {
       }
       const route='/app/:appid/properties/phalklibrary';
       const link=nativePage.match(gamePropertiesPath)[0].replace(/\/$/,'')+'/phalklibrary';
-      if (tabs.some(tab=>tab?.route===route)) continue;
-      // Feed one descriptor to the native properties router. Refresh using its
-      // own navigation callback so the additional descriptor becomes visible.
-      const tab={title:'PhalkLibrary',route,link,content:React.createElement(GamePropertiesPanel,{key:appid,appid})};
-      tabs.push(tab);
-      propertyPageLists.set(tabs,{tab,navigate,page:nativePage});
+      const manualRoute='/app/:appid/properties/phalklibrary-manual-achievements';
+      const added=[];
+      if(!tabs.some(tab=>tab?.route===route)){
+        const tab={title:'PhalkLibrary',route,link,content:React.createElement(GamePropertiesPanel,{key:appid,appid})};
+        tabs.push(tab);added.push(tab);
+      }
+      if(appid>=0x80000000&&!tabs.some(tab=>tab?.route===manualRoute)){
+        const manualTab={title:'PhalkLibrary - Manual Achievements',route:manualRoute,
+          link:nativePage.match(gamePropertiesPath)[0].replace(/\/$/,'')+'/phalklibrary-manual-achievements',
+          content:React.createElement(ManualAchievementPropertiesPanel,{key:appid,appid})};
+        const baseIndex=tabs.findIndex(tab=>tab?.route===route);
+        tabs.splice(baseIndex>=0?baseIndex+1:tabs.length,0,manualTab);added.push(manualTab);
+      }
+      if(!added.length)continue;
+      propertyPageLists.set(tabs,{tabs:added,navigate,page:nativePage});
       navigate(nativePage);
     }
-    for (const [tabs,{tab}] of propertyPageLists) {
+    for (const [tabs,{tabs:added}] of propertyPageLists) {
       if (currentLists.has(tabs)) continue;
-      const index=tabs.indexOf(tab);
-      if (index>=0) tabs.splice(index,1);
+      for(const tab of added){const index=tabs.indexOf(tab);if(index>=0)tabs.splice(index,1);}
       propertyPageLists.delete(tabs);
     }
   }
   function removeGameProperties() {
     clearTimeout(propertyTimer);
-    for (const [tabs,{tab,navigate,page}] of propertyPageLists) {
-      const index=tabs.indexOf(tab);
-      if (index>=0) tabs.splice(index,1);
-      const target=page===tab.link?tabs.find(item=>item?.link)?.link:page;
+    for (const [tabs,{tabs:added,navigate,page}] of propertyPageLists) {
+      for(const tab of added){const index=tabs.indexOf(tab);if(index>=0)tabs.splice(index,1);}
+      const target=added.some(tab=>page===tab.link)?tabs.find(item=>item?.link)?.link:page;
       if (target) try{navigate(target);}catch{}
     }
     propertyPageLists.clear();
@@ -1959,7 +1969,7 @@ const PluginEntryPointMain = () => ({default: function start() {
 // ================================================================
 // BEGIN: PhalkLibrary / Startup and cleanup
 // ================================================================
-  window.PhalkLocalAchievements={refresh:()=>scan(true),formStyles,useSettingsUI,createSettingsUI,settingsControlExports,onDismount(){stopped=true;removeLibrarySettings();stopControllers();restoreShortcutClassification();window.BigPictureGameMusic?.onDismount?.();powerPatch?.unpatch?.();removeGameProperties();clearMusicMenus();clearTimeout(runningTimer);runningSessions.clear();clearTimeout(panelTimer);clearTimeout(scanTimer);clearTimeout(nativeTimer);clearTimeout(epicTimer);clearTimeout(linkTimer);clearTimeout(autoLinkTimer);activityDispose?.();restoreLibraryUrls?.();restoreIconUrlResolver();for(const undo of communityLoaders.values())undo();communityLoaders.clear();stopHomePlaytime();for(const id of metadataOriginal.keys())restoreMetadata(id);for(const off of subscriptions.values())try{off?.()}catch{};}};
+  window.PhalkLocalAchievements={refresh:()=>scan(true),formStyles,useSettingsUI,createSettingsUI,settingsControlExports,onDismount(){stopped=true;removeLibrarySettings();stopControllers();restoreShortcutClassification();window.BigPictureGameMusic?.onDismount?.();powerPatch?.unpatch?.();removeGameProperties();clearMusicMenus();clearTimeout(runningTimer);runningSessions.clear();clearTimeout(panelTimer);clearTimeout(scanTimer);clearTimeout(nativeTimer);clearTimeout(linkTimer);clearTimeout(autoLinkTimer);activityDispose?.();restoreLibraryUrls?.();restoreIconUrlResolver();for(const undo of communityLoaders.values())undo();communityLoaders.clear();stopHomePlaytime();for(const id of metadataOriginal.keys())restoreMetadata(id);for(const off of subscriptions.values())try{off?.()}catch{};}};
   installLibraryUrls();
   classifyLibraryShortcuts(window.appStore?.m_mapApps);
   log('Standalone frontend started');
@@ -1968,7 +1978,6 @@ const PluginEntryPointMain = () => ({default: function start() {
   nativeTimer=setTimeout(updateNative,0); scanTimer=setTimeout(scan,0);
   runningTimer=setTimeout(scanRunning,0);
   playTimer=setTimeout(refreshPlaytime,0);
-  epicTimer=setTimeout(refreshViewedEpic,0);
   loadLinks().then(()=>{if(!stopped){linksReady=true;scheduleControllerSync();publishLibraryData();watchSelectedShortcut();refreshViewedMetadata();autoLinkViewed(true);}}).catch(e=>console.warn('[PhalkLocalAchievements] links',e));
   linkTimer=setTimeout(refreshViewedMetadata,0);
   propertyTimer=setTimeout(watchGameProperties,0);

@@ -230,16 +230,14 @@ end
 package.preload['links'] = function()
 local fs,utils,json=require('fs'),require('utils'),require('json')
 local M={}
-local function join(...) return require('platform').join(...) end
 local function read(path)
   local raw=utils.read_file(path)
   if type(raw)~='string' or not raw:match('^%s*{') then return nil end
   local ok,data=pcall(json.decode,raw);if ok and type(data)=='table' then return data end
 end
 local function paths()
-  local base=join(require('millennium').steam_path(),'millennium','config')
   local config=require('phalk_config')
-  return config.dir,config.path('links.json'),join(base,'steam-cartridges','steam_store.json'),join(base,'steam-cartridges','library_metadata.json')
+  return config.dir,config.path('links.json')
 end
 local function valid_id(v,shortcut)
   local n=tonumber(v); if not n or n~=math.floor(n) then return nil end
@@ -260,59 +258,15 @@ local function save(data)
   return true
 end
 function M.get()
-  local _,path,source,metadataPath=paths();local stored=read(path)
+  local _,path=paths();local stored=read(path)
   if fs.is_file(path) and (not stored or type(stored.links)~='table') then return {version=2,links={},error='The links file is invalid. Existing data was left intact.'} end
   if stored and type(stored.links)=='table' and tonumber(stored.version or 0)>=2 then return stored end
   local links=stored and type(stored.links)=='table' and stored.links or {}
-  if not stored then
-    local old=read(source)
-    for id,item in pairs(type(old)=='table' and type(old.mappings)=='table' and old.mappings or {}) do
-      local shortcut=valid_id(id,true);local native=type(item)=='table' and valid_id(item.steam_appid,false)
-      if shortcut and native then links[key(shortcut)]={steam_appid=native,name=tostring(item.name or ''),overrides={}} end
-    end
-  end
-  local info=read(metadataPath)
-  for id,item in pairs(type(info)=='table' and info or {}) do
-    local shortcut=valid_id(id,true)
-    if shortcut and type(item)=='table' then
-      local k=key(shortcut);local record=links[k] or {name=tostring(item.title or ''),overrides={}}
-      local o=type(record.overrides)=='table' and record.overrides or {};record.overrides=o
-      if not o.name and type(item.title)=='string' then o.name=item.title end
-      if not o.description and type(item.description)=='string' then o.description=item.description end
-      if not o.developers and type(item.developers)=='table' then o.developers=table.concat(item.developers,', ') end
-      if not o.publishers and type(item.publishers)=='table' then o.publishers=table.concat(item.publishers,', ') end
-      if not o.release_date and tonumber(item.release_date) and tonumber(item.release_date)>0 then o.release_date=os.date('!%Y-%m-%d',tonumber(item.release_date)) end
-      links[k]=record
-    end
-  end
   local data={version=2,links=links}
   if next(links) or stored then save(data) end
   return data
 end
--- Import already downloaded IGDB media without a network request.
-function M.library()
-  local data=M.get();if data.error then return data end
-  local _,_,source=paths()
-  local old=read(source:gsub('steam_store%.json$','community_media.json'))
-  for id,entry in pairs(type(old)=='table' and type(old.games)=='table' and old.games or {}) do
-    local record=data.links[id]
-    if type(record)=='table' and not record.steam_appid and type(entry)=='table' then
-      if not record.igdb_id then record.igdb_id=tonumber(entry.igdb_id) end
-      if not record.media and type(entry.items)=='table' then
-        local items={}
-        for _,item in ipairs(entry.items) do
-          if type(item)=='table' and item.source=='igdb' then
-            local image=type(item.url)=='string' and item.url:match('^https://images%.igdb%.com/igdb/image/upload/[%w_]+/([%w_%-]+)%.jpg$')
-            local video=type(item.youtube)=='string' and item.youtube:match('^[%w_%-]+$')
-            if image then items[#items+1]={image=image,kind=item.kind} elseif video then items[#items+1]={video=video,title=item.title} end
-          end
-        end
-        if #items>0 then record.media=items end
-      end
-    end
-  end
-  return data
-end
+function M.library() return M.get() end
 local function clean_media(items)
   if type(items)~='table' then return nil end
   local out={};for _,item in ipairs(items) do
@@ -477,6 +431,23 @@ function M.media(game_id)
   if not match or tonumber(match.id)~=game then return {media={}} end
   return {media=game_media(match),url=match.url}
 end
+function M.steam_appid(game_id)
+  local game=tonumber(game_id)
+  if not game or game<1 or game~=math.floor(game) or game>2147483647 then return {error='Invalid IGDB game ID.'} end
+  local query='fields category,uid,url; where game = '..string.format('%.0f',game)..'; limit 100;'
+  local data,err=igdb_request('external_games',query,30*86400,86400)
+  if not data then return {error=err or 'Could not retrieve IGDB external game links.'} end
+  local ids={}
+  for _,entry in ipairs(data) do
+    local id=type(entry.url)=='string' and entry.url:match('store%.steampowered%.com/app/(%d+)')
+    if not id and tonumber(entry.category)==1 then id=entry.uid end
+    id=tonumber(id)
+    if id and id>0 and id<2147483648 then ids[id]=true end
+  end
+  local found
+  for id in pairs(ids) do if found then return {error='IGDB has multiple Steam equivalents.'} end;found=id end
+  return {appid=found}
+end
 function M.search(term)
   term=tostring(term or ''):match('^%s*(.-)%s*$');if #term<2 or #term>200 then return {error='Enter a game name.'} end
   local key=term:lower();if cache[key] and os.time()<cache[key].expires then return cache[key].result end
@@ -586,9 +557,40 @@ function SetAutomaticSteamLink(payload)
   local ok,data=pcall(json.decode,payload);if not ok or type(data)~='table' then return '{}' end
   return json.encode(require('links').set_auto(data))
 end
+local steamAchievementSchemas={}
+function GetSteamAchievementSchema(appid)
+  local native=tonumber(appid)
+  if not native or native~=math.floor(native) or native<=0 or native>=2147483648 then return '{"error":"Invalid Steam AppID."}' end
+  local cached=steamAchievementSchemas[native]
+  if cached and os.time()-cached.at<86400 then return cached.value end
+  local ok,http=pcall(require,'http')
+  if not ok or type(http.get)~='function' then return '{"error":"Steam community HTTP service is unavailable."}' end
+  local good,response=pcall(http.get,'https://steamcommunity.com/stats/'..string.format('%.0f',native)..'/achievements/?l=english',{timeout=12,user_agent='PhalkLibrary',headers={Accept='text/html'}})
+  if not good or type(response)~='table' or tonumber(response.status)~=200 or type(response.body)~='string' or #response.body>8*1024*1024 then
+    return '{"error":"Could not download the public Steam achievement schema."}'
+  end
+  local marker=response.body:find('id="valve-ssr-data"',1,true)
+  local start=marker and response.body:find('>',marker,true)
+  local finish=start and response.body:find('</script>',start+1,true)
+  if not finish then return '{"error":"Steam community did not return its achievement data."}' end
+  local parsed,initial=pcall(json.decode,response.body:sub(start+1,finish-1))
+  local queryData=parsed and type(initial)=='table' and initial.renderContext and initial.renderContext.queryData
+  local decoded,queries=false,nil
+  if type(queryData)=='string' then decoded,queries=pcall(json.decode,queryData) end
+  if not decoded or type(queries)~='table' or type(queries.queries)~='table' then return '{"error":"Steam achievement data could not be decoded."}' end
+  for _,query in ipairs(queries.queries) do
+    local key=query.queryKey;local data=query.state and query.state.data
+    if type(key)=='table' and key[1]=='achievements' and tonumber(key[2])==native and (key[3]=='schema_v2' or key[3]=='schema') and type(data)=='table' and type(data.groups)=='table' then
+      data.appid=native
+      local value=json.encode(data);steamAchievementSchemas[native]={at=os.time(),value=value};return value
+    end
+  end
+  return '{"error":"Steam did not publish an achievement schema for this game."}'
+end
 function SearchSteamGames(term) return json.encode(require('links').search(term)) end
 function SteamGameDetails(appid) return json.encode(require('links').details(appid)) end
 function SearchIgdbGames(term) local result=require('igdb').search(term);if result.error then log('IGDB: '..result.error) end;return json.encode(result) end
+function GetIgdbSteamAppId(game_id) return json.encode(require('igdb').steam_appid(game_id)) end
 function GetIgdbMedia(game_id) return json.encode(require('igdb').media(game_id)) end
 function GetIgdbEvents(game_id) local result=require('igdb').events(game_id);if result.error then log('IGDB events: '..result.error) end;return json.encode(result) end
 function GetIgdbHighlights(game_id) local result=require('igdb').highlights(game_id);if result.error then log('IGDB highlights: '..result.error) end;return json.encode(result) end
@@ -657,7 +659,8 @@ const PluginEntryPointMain = () => ({default: function start() {
   const officialIcons=new Map(), officialInflight=new Map(), officialRetry=new Map();
   let officialSchemaModule;
   const officialCachePrefix='PhalkLocalAchievements.officialIcons.v1.';
-  let selectedScan, eligibleAt=0, eligibleIds=[];
+  const templateCachePrefix='PhalkLocalAchievements.steamTemplates.v1.';
+  let selectedScan;
   const releaseTime=value=>Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value||'')?value+'T12:00:00':value||'');
   let runningTimer, toastStore;
   const runningSessions=new Map();
@@ -735,7 +738,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     }
   }
   // @HOME_PLAYTIME@
-  function acceptLinks(value){if(!value||typeof value!=='object')return;for(const id of new Set([...Object.keys(steamLinks),...Object.keys(value)])){if(JSON.stringify(steamLinks[id])!==JSON.stringify(value[id])){restoreMetadata(Number(id));metadata.delete(Number(id));metadataRetry.delete(Number(id));}}steamLinks=value;cacheWrite(cachedLinksKey,value);refreshOfficialIcons();if(linksReady)scheduleControllerSync();}
+  function acceptLinks(value){if(!value||typeof value!=='object')return;let changed=false;for(const id of new Set([...Object.keys(steamLinks),...Object.keys(value)])){if(JSON.stringify(steamLinks[id])!==JSON.stringify(value[id])){changed=true;restoreMetadata(Number(id));metadata.delete(Number(id));metadataRetry.delete(Number(id));}}steamLinks=value;cacheWrite(cachedLinksKey,value);refreshOfficialIcons();if(linksReady)scheduleControllerSync();const id=Number(viewedApp())>>>0;if(changed&&id>=0x80000000&&linked(id)?.steam_appid){scanDue.delete(String(id));scan(true);}}
   async function loadLinks(){const state=await rpc('GetSteamLinks');if(state?.error)throw Error(state.error);acceptLinks(state?.links);return steamLinks;}
   function publishLibraryData(){publishNativeActivity?.(viewedApp());}
   function mediaKey(link){return igdbPrefix+'media.native.'+encodeURIComponent(String(link.igdb_id||matchName(link.overrides?.name||link.name)));}
@@ -880,10 +883,9 @@ const PluginEntryPointMain = () => ({default: function start() {
   }
   function watchSelectedShortcut(){
     if(stopped)return;clearTimeout(panelTimer);
-    try{const id=viewedApp();if(lastSelection!==id){lastSelection=id;if(id>=0x80000000){prepareSelected(id,true);const info=immediateInfo(id);if(info&&!officialApp(id))applyMetadata(id,info,false);installNativeActivity();installCommunityLoader();retryCommunityData(id);publishLibraryData();priorityPending=true;refreshOfficialIcons();scan();refreshViewedMetadata();refreshViewedEpic();if(linksReady)autoLinkViewed(true);}}}
+    try{const id=viewedApp();if(lastSelection!==id){lastSelection=id;if(id>=0x80000000){prepareSelected(id,true);const info=immediateInfo(id);if(info&&!officialApp(id))applyMetadata(id,info,false);installNativeActivity();installCommunityLoader();retryCommunityData(id);publishLibraryData();priorityPending=true;refreshOfficialIcons();scan();refreshViewedMetadata();if(linksReady)autoLinkViewed(true);}}}
     catch(e){log('Selected shortcut',e);}finally{if(!stopped)panelTimer=setTimeout(watchSelectedShortcut,100);}
   }
-  // @EPIC_1@
   function queryClients() {
     if (!clients.size || Date.now()-clientScanAt>=30000) {
     clientScanAt=Date.now();
@@ -916,10 +918,10 @@ const PluginEntryPointMain = () => ({default: function start() {
         }
         if (!Array.isArray(queryKey)||queryKey[0]!=='achievements') return;
         const key = JSON.stringify(queryKey), value = pinned.get(key);
-        if (!value || !rows.has(value.id) || !mayPublish(value.id,rows.get(value.id),epicMapping(),epicCache)) return;
+        if (!value || !rows.has(value.id)) return;
         if (event.query?.state?.data===value.data || JSON.stringify(event.query?.state?.data) === value.text) return;
         const now = Date.now(); if (now - value.start > 10000) { value.start = now; value.count = 0; }
-        if (++value.count <= 5) queueMicrotask(() => { try { if (!stopped && pinned.get(key)===value && rows.has(value.id) && mayPublish(value.id,rows.get(value.id),epicMapping(),epicCache)) client.setQueryData(value.key, value.data); } catch {} });
+        if (++value.count <= 5) queueMicrotask(() => { try { if (!stopped && pinned.get(key)===value && rows.has(value.id)) client.setQueryData(value.key, value.data); } catch {} });
       });
       subscriptions.set(client, off);
     } catch {}
@@ -965,7 +967,7 @@ const PluginEntryPointMain = () => ({default: function start() {
   }
   function nativeActivityData(id,base){
     const row=rows.get(id),actor=window.friendStore?.currentUserSteamID||window.appStore?.m_cm?.steamid;
-    const user=actor?.ConvertTo64BitString?.(),valid=!!user&&row?.achievements?.length&&mayPublish(id,row,epicMapping(),epicCache);
+    const user=actor?.ConvertTo64BitString?.(),valid=!!user&&row?.achievements?.length;
     const link=linked(id),isLocal=!officialApp(id)&&link?.igdb_id,matching=map=>isLocal&&String(map.get(id)?.game)===String(link.igdb_id)?map.get(id).items||[]:[],events=[...matching(igdbEvents),...matching(igdbHighlights)];
     if(!valid&&!events.length&&base)return base;
     const days=new Map(),source=base?.m_mapActivityByDay;
@@ -1019,7 +1021,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     }catch{}
   }
   function installNativeActivity(){
-    if(activityDispose||window.PLUGIN_LIST?.['steam-cartridges']||window.SteamCartridges?.version)return;
+    if(activityDispose)return;
     const api=window.MILLENNIUM_API;let store;
     if(webpack)try{store=webpack(15983)?.yX;}catch{}
     store=store||window.appActivityStore||globalThis.appActivityStore;
@@ -1189,7 +1191,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     metadataOriginal.delete(id);
   }
   function applyMetadata(id,info,notify=true,providedData){
-    if(officialApp(id)||window.PLUGIN_LIST?.['steam-cartridges']||window.SteamCartridges?.version)return false;
+    if(officialApp(id))return false;
     const store=window.appDetailsStore,app=providedData||store?.GetAppData?.(id)||store?.GetAppData?.(id|0);if(!app)return false;
     const overview=window.appStore?.GetAppOverviewByAppID?.(id),old=metadataOriginal.get(id);
     if(old&&old.data===app&&old.signature===JSON.stringify(info)&&app.descriptionsData===old.writtenDescriptions&&app.associationData===old.writtenAssociations)return true;
@@ -1222,7 +1224,6 @@ const PluginEntryPointMain = () => ({default: function start() {
       }
     }finally{if(!stopped){clearTimeout(linkTimer);linkTimer=setTimeout(refreshViewedMetadata,3000);}}
   }
-  // @EPIC_2@
   // @ACHIEVEMENTS_2@
   // @RETRO_ACHIEVEMENTS@
   function steamId(input){const text=String(input||'').trim(), match=text.match(/(?:store\.steampowered\.com\/app\/|steamcommunity\.com\/app\/|steamdb\.info\/app\/|s\.team\/a\/)(\d+)/i);const n=Number(match?.[1]||text);return Number.isInteger(n)&&n>0&&n<0x80000000?n:undefined;}
@@ -1560,27 +1561,34 @@ const PluginEntryPointMain = () => ({default: function start() {
       }
       const route='/app/:appid/properties/phalklibrary';
       const link=nativePage.match(gamePropertiesPath)[0].replace(/\/$/,'')+'/phalklibrary';
-      if (tabs.some(tab=>tab?.route===route)) continue;
-      // Feed one descriptor to the native properties router. Refresh using its
-      // own navigation callback so the additional descriptor becomes visible.
-      const tab={title:'PhalkLibrary',route,link,content:React.createElement(GamePropertiesPanel,{key:appid,appid})};
-      tabs.push(tab);
-      propertyPageLists.set(tabs,{tab,navigate,page:nativePage});
+      const manualRoute='/app/:appid/properties/phalklibrary-manual-achievements';
+      const added=[];
+      if(!tabs.some(tab=>tab?.route===route)){
+        const tab={title:'PhalkLibrary',route,link,content:React.createElement(GamePropertiesPanel,{key:appid,appid})};
+        tabs.push(tab);added.push(tab);
+      }
+      if(appid>=0x80000000&&!tabs.some(tab=>tab?.route===manualRoute)){
+        const manualTab={title:'PhalkLibrary - Manual Achievements',route:manualRoute,
+          link:nativePage.match(gamePropertiesPath)[0].replace(/\/$/,'')+'/phalklibrary-manual-achievements',
+          content:React.createElement(ManualAchievementPropertiesPanel,{key:appid,appid})};
+        const baseIndex=tabs.findIndex(tab=>tab?.route===route);
+        tabs.splice(baseIndex>=0?baseIndex+1:tabs.length,0,manualTab);added.push(manualTab);
+      }
+      if(!added.length)continue;
+      propertyPageLists.set(tabs,{tabs:added,navigate,page:nativePage});
       navigate(nativePage);
     }
-    for (const [tabs,{tab}] of propertyPageLists) {
+    for (const [tabs,{tabs:added}] of propertyPageLists) {
       if (currentLists.has(tabs)) continue;
-      const index=tabs.indexOf(tab);
-      if (index>=0) tabs.splice(index,1);
+      for(const tab of added){const index=tabs.indexOf(tab);if(index>=0)tabs.splice(index,1);}
       propertyPageLists.delete(tabs);
     }
   }
   function removeGameProperties() {
     clearTimeout(propertyTimer);
-    for (const [tabs,{tab,navigate,page}] of propertyPageLists) {
-      const index=tabs.indexOf(tab);
-      if (index>=0) tabs.splice(index,1);
-      const target=page===tab.link?tabs.find(item=>item?.link)?.link:page;
+    for (const [tabs,{tabs:added,navigate,page}] of propertyPageLists) {
+      for(const tab of added){const index=tabs.indexOf(tab);if(index>=0)tabs.splice(index,1);}
+      const target=added.some(tab=>page===tab.link)?tabs.find(item=>item?.link)?.link:page;
       if (target) try{navigate(target);}catch{}
     }
     propertyPageLists.clear();
@@ -1857,7 +1865,7 @@ const PluginEntryPointMain = () => ({default: function start() {
     if (panels && panels[pluginName]===settingsPanel) delete panels[pluginName];
     settingsPanel=undefined;
   }
-  window.PhalkLocalAchievements={refresh:()=>scan(true),formStyles,useSettingsUI,createSettingsUI,settingsControlExports,onDismount(){stopped=true;removeLibrarySettings();stopControllers();restoreShortcutClassification();window.BigPictureGameMusic?.onDismount?.();powerPatch?.unpatch?.();removeGameProperties();clearMusicMenus();clearTimeout(runningTimer);runningSessions.clear();clearTimeout(panelTimer);clearTimeout(scanTimer);clearTimeout(nativeTimer);clearTimeout(epicTimer);clearTimeout(linkTimer);clearTimeout(autoLinkTimer);activityDispose?.();restoreLibraryUrls?.();restoreIconUrlResolver();for(const undo of communityLoaders.values())undo();communityLoaders.clear();stopHomePlaytime();for(const id of metadataOriginal.keys())restoreMetadata(id);for(const off of subscriptions.values())try{off?.()}catch{};}};
+  window.PhalkLocalAchievements={refresh:()=>scan(true),formStyles,useSettingsUI,createSettingsUI,settingsControlExports,onDismount(){stopped=true;removeLibrarySettings();stopControllers();restoreShortcutClassification();window.BigPictureGameMusic?.onDismount?.();powerPatch?.unpatch?.();removeGameProperties();clearMusicMenus();clearTimeout(runningTimer);runningSessions.clear();clearTimeout(panelTimer);clearTimeout(scanTimer);clearTimeout(nativeTimer);clearTimeout(linkTimer);clearTimeout(autoLinkTimer);activityDispose?.();restoreLibraryUrls?.();restoreIconUrlResolver();for(const undo of communityLoaders.values())undo();communityLoaders.clear();stopHomePlaytime();for(const id of metadataOriginal.keys())restoreMetadata(id);for(const off of subscriptions.values())try{off?.()}catch{};}};
   installLibraryUrls();
   classifyLibraryShortcuts(window.appStore?.m_mapApps);
   log('Standalone frontend started');
@@ -1866,7 +1874,6 @@ const PluginEntryPointMain = () => ({default: function start() {
   nativeTimer=setTimeout(updateNative,0); scanTimer=setTimeout(scan,0);
   runningTimer=setTimeout(scanRunning,0);
   playTimer=setTimeout(refreshPlaytime,0);
-  epicTimer=setTimeout(refreshViewedEpic,0);
   loadLinks().then(()=>{if(!stopped){linksReady=true;scheduleControllerSync();publishLibraryData();watchSelectedShortcut();refreshViewedMetadata();autoLinkViewed(true);}}).catch(e=>console.warn('[PhalkLocalAchievements] links',e));
   linkTimer=setTimeout(refreshViewedMetadata,0);
   propertyTimer=setTimeout(watchGameProperties,0);

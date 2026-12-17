@@ -3,7 +3,6 @@ local millennium = require('millennium')
 require('PhalkLibrary')
 require('HomePlaytime')
 require('LocalAchievements')
-require('EpicAchievements')
 require('RetroAchievements')
 local music = require('GameMusic')
 
