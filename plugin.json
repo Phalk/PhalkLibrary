@@ -1,1 +1,1 @@
-{"name":"PhalkLocalAchievements","common_name":"Phalk Library","author":"Phalk","version":"3.0.0","description":"Achievements, Steam links and playtime for non-Steam games.","useBackend":true,"backendType":"lua"}
+{"name":"PhalkLocalAchievements","common_name":"Phalk Library","author":"Phalk","version":"0.0.1","description":"Achievements, Steam links and playtime for non-Steam games.","useBackend":true,"backendType":"lua"}
