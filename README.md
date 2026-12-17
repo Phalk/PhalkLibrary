@@ -20,11 +20,13 @@ The addon supplies the data, and Steam renders it. **EVERYTHING  (almost) IS REN
 ## Installation
 
 1. Download and install [Millennium](https://docs.steambrew.app/users/getting-started/installation) for Steam.
-2. Download the `.star` file from the latest PhalkLibrary release in the **Releases** section of this GitHub repository.
-3. Close Steam and place the `.star` file in your `Steam\millennium\plugins` folder (usually `C:\Program Files (x86)\Steam\millennium\plugins` on Windows). There is no need to extract it.
+2. Download the latest PhalkLibrary release from the **Releases** section of this GitHub repository.
+3. Close Steam and extract the release archive into `Steam\millennium\plugins\PhalkLibrary` (usually `C:\Program Files (x86)\Steam\millennium\plugins\PhalkLibrary` on Windows). Make sure `plugin.json` is directly inside that folder.
 4. Open Steam, go to **Steam → Millennium → Plugins**, and enable **PhalkLibrary**. Restart Steam if prompted.
 
 That's it! Add your non-Steam games to your library and let PhalkLibrary do the rest.
+
+PhalkLibrary stores its settings and data in `Steam/millennium/config/PhalkLibrary`. For IGDB, enter your Twitch application client ID and client secret in the automatically created `.env` file in that folder.
 
 ## Acknowledgements
 

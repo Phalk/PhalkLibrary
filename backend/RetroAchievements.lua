@@ -4,7 +4,8 @@ local fs = require('fs')
 local json = require('json')
 local M = {}
 
-local dir=fs.join(millennium.steam_path(),'millennium','config','PhalkLocalAchievements')
+local config=require('phalk_config')
+local dir=config.dir
 local catalogs, sessions = {}, {}
 local function read(path)
   local raw=utils.read_file(path)
@@ -14,7 +15,7 @@ local function validAccount(account) return type(account)=='string' and account:
 local function configPath(account) return fs.join(dir,'retroachievements-'..account..'.json') end
 local function settings(account)
   if not validAccount(account) then return {} end
-  return read(configPath(account)) or {}
+  return read(config.resolve('retroachievements-'..account..'.json')) or {}
 end
 function GetRetroAchievementsSettings(account)
   local c=settings(account)
@@ -73,7 +74,7 @@ local function uniqueMatch(items,name,console)
 end
 local function catalog(state,console)
   local now=os.time();local old=catalogs[console]
-  if not old then old=read(fs.join(dir,'ra-catalog-'..console..'.json'));catalogs[console]=old end
+  if not old then old=read(config.resolve('ra-catalog-'..console..'.json'));catalogs[console]=old end
   if old and type(old.items)=='table' and now-(tonumber(old.at) or 0)<86400 then return old.items end
   local data=api(state,'GetGameList','i='..console..'&f=1')
   if not data then return old and old.items end

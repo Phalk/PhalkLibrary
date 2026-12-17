@@ -193,6 +193,50 @@ end
 return M
 
 end
+-- Shared persistent storage for all PhalkLibrary features.
+package.preload['phalk_config'] = function()
+local fs,utils=require('fs'),require('utils')
+local base=fs.join(require('millennium').steam_path(),'millennium','config')
+local M={dir=fs.join(base,'PhalkLibrary')}
+local legacy=fs.join(base,'PhalkLocalAchievements')
+function M.ensure()
+  if not fs.is_directory(M.dir) then fs.create_directories(M.dir) end
+end
+function M.path(name) return fs.join(M.dir,name) end
+-- Copy once, preserving the original and any existing canonical file.
+function M.resolve(name)
+  local path,old=M.path(name),fs.join(legacy,name)
+  if fs.is_file(path) or not fs.is_file(old) then return path end
+  local tmp=path..'.migration.tmp'
+  pcall(function()
+    M.ensure()
+    local raw=utils.read_file(old)
+    if type(raw)~='string' then return end
+    if not utils.write_file(tmp,raw) or utils.read_file(tmp)~=raw then return end
+    if not fs.is_file(path) then os.rename(tmp,path) end
+  end)
+  os.remove(tmp)
+  if fs.is_file(path) then return path end
+  return old
+end
+function M.initialize()
+  M.ensure()
+  for _,name in ipairs({'.env','links.json','links.json.bak'}) do M.resolve(name) end
+  local ok,entries=pcall(fs.list,legacy)
+  if ok and type(entries)=='table' then
+    for _,entry in ipairs(entries) do
+      local name=type(entry)=='table' and entry.name
+      if type(name)=='string' and (name:match('^retroachievements%-%d+%.json$') or name:match('^ra%-catalog%-%d+%.json$')) then M.resolve(name) end
+    end
+  end
+  local env=M.resolve('.env')
+  if not fs.is_file(env) then
+    utils.write_file(env,'twitch_client_id=\ntwitch_client_secret=\n')
+  end
+end
+return M
+end
+
 package.preload['links'] = function()
 local fs,utils,json=require('fs'),require('utils'),require('json')
 local M={}
@@ -204,7 +248,8 @@ local function read(path)
 end
 local function paths()
   local base=join(require('millennium').steam_path(),'millennium','config')
-  return join(base,'PhalkLocalAchievements'),join(base,'PhalkLocalAchievements','links.json'),join(base,'steam-cartridges','steam_store.json'),join(base,'steam-cartridges','library_metadata.json')
+  local config=require('phalk_config')
+  return config.dir,config.path('links.json'),join(base,'steam-cartridges','steam_store.json'),join(base,'steam-cartridges','library_metadata.json')
 end
 local function valid_id(v,shortcut)
   local n=tonumber(v); if not n or n~=math.floor(n) then return nil end
@@ -225,7 +270,7 @@ local function save(data)
   return true
 end
 function M.get()
-  local _,path,source,metadataPath=paths();local stored=read(path)
+  local _,_,source,metadataPath=paths();local path=require('phalk_config').resolve('links.json');local stored=read(path)
   if fs.is_file(path) and (not stored or type(stored.links)~='table') then return {version=2,links={},error='The links file is invalid. Existing data was left intact.'} end
   if stored and type(stored.links)=='table' and tonumber(stored.version or 0)>=2 then return stored end
   local links=stored and type(stored.links)=='table' and stored.links or {}
@@ -360,7 +405,7 @@ local token,expires,token_id,token_secret,auth_retry,failed_id,failed_secret
 local cache={}
 local function encode(s) return (tostring(s):gsub('([^%w%-%_%.%~])',function(c)return string.format('%%%02X',c:byte())end)) end
 local function credentials()
-  local p=require('platform').join(require('millennium').steam_path(),'millennium','config','PhalkLocalAchievements','.env')
+  local p=require('phalk_config').resolve('.env')
   local raw=utils.read_file(p);if type(raw)~='string' then return end
   local values={}
   for line in (raw..'\n'):gmatch('(.-)\r?\n') do
@@ -383,7 +428,7 @@ local function decode(res)
   local ok,data=pcall(json.decode,res.body);if ok and type(data)=='table' then return data end
 end
 local function auth()
-  local id,secret=credentials();if not id then return nil,nil,'Set Twitch and IGDB credentials in millennium/config/PhalkLocalAchievements/.env.' end
+  local id,secret=credentials();if not id then return nil,nil,'Set Twitch and IGDB credentials in millennium/config/PhalkLibrary/.env.' end
   if not token or token_id~=id or token_secret~=secret or os.time()>=(expires or 0) then
     if failed_id==id and failed_secret==secret and os.time()<(auth_retry or 0) then return nil,nil,'Falha ao autenticar no Twitch para acessar o IGDB.' end
     local body='client_id='..encode(id)..'&client_secret='..encode(secret)..'&grant_type=client_credentials'
@@ -528,9 +573,13 @@ local utils = require('utils')
 local fs = require('fs')
 local json = require('json')
 local logger = require('logger')
+local ok,err=pcall(require('phalk_config').initialize)
+if not ok then logger.warn('PhalkLibrary configuration initialization failed: '..tostring(err)) end
 local function log(message)
   pcall(function()
-    local path = fs.join(millennium.steam_path(), 'millennium', 'plugins', 'PhalkLocalAchievements', 'diagnostic.log')
+    local config=require('phalk_config')
+    config.ensure()
+    local path=config.path('diagnostic.log')
     local file = io.open(path, 'a')
     if file then file:write(os.date('%Y-%m-%d %H:%M:%S '), message, '\n'); file:close() end
   end)
