@@ -26,7 +26,7 @@ The addon supplies the data, and Steam renders it. **EVERYTHING  (almost) IS REN
 
 That's it! Add your non-Steam games to your library and let PhalkLibrary do the rest.
 
-PhalkLibrary stores its settings and data in `Steam/millennium/config/PhalkLibrary`. For IGDB, enter your Twitch application client ID and client secret in the automatically created `.env` file in that folder.
+PhalkLibrary stores its settings and data in `Steam/millennium/config/PhalkLibrary`. If its `.env` file is missing, PhalkLibrary downloads its Twitch application credentials automatically. You can replace them in that file if needed.
 
 ## Acknowledgements
 

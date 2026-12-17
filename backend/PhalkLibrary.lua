@@ -198,41 +198,31 @@ package.preload['phalk_config'] = function()
 local fs,utils=require('fs'),require('utils')
 local base=fs.join(require('millennium').steam_path(),'millennium','config')
 local M={dir=fs.join(base,'PhalkLibrary')}
-local legacy=fs.join(base,'PhalkLocalAchievements')
 function M.ensure()
   if not fs.is_directory(M.dir) then fs.create_directories(M.dir) end
 end
 function M.path(name) return fs.join(M.dir,name) end
--- Copy once, preserving the original and any existing canonical file.
-function M.resolve(name)
-  local path,old=M.path(name),fs.join(legacy,name)
-  if fs.is_file(path) or not fs.is_file(old) then return path end
-  local tmp=path..'.migration.tmp'
-  pcall(function()
-    M.ensure()
-    local raw=utils.read_file(old)
-    if type(raw)~='string' then return end
-    if not utils.write_file(tmp,raw) or utils.read_file(tmp)~=raw then return end
-    if not fs.is_file(path) then os.rename(tmp,path) end
-  end)
-  os.remove(tmp)
-  if fs.is_file(path) then return path end
-  return old
+local function download_env(path)
+  local ok,http=pcall(require,'http')
+  if not ok or type(http.get)~='function' then error('HTTP service unavailable while downloading PhalkLibrary credentials') end
+  local good,res=pcall(http.get,'https://phalk.net/profiles/projects/phalklibrary-millennium/credentials.txt',{timeout=12,user_agent='PhalkLibrary',headers={Accept='text/plain'}})
+  if not good or type(res)~='table' or tonumber(res.status)~=200 or type(res.body)~='string' or #res.body==0 or #res.body>65536 then
+    error('Could not download PhalkLibrary credentials')
+  end
+  if fs.is_file(path) then return end
+  local tmp=path..'.download.tmp'
+  if not utils.write_file(tmp,res.body) or utils.read_file(tmp)~=res.body then
+    os.remove(tmp)
+    error('Could not save downloaded PhalkLibrary credentials')
+  end
+  if fs.is_file(path) then os.remove(tmp);return end
+  local moved,why=os.rename(tmp,path)
+  if not moved then os.remove(tmp);error('Could not save downloaded PhalkLibrary credentials: '..tostring(why)) end
 end
 function M.initialize()
   M.ensure()
-  for _,name in ipairs({'.env','links.json','links.json.bak'}) do M.resolve(name) end
-  local ok,entries=pcall(fs.list,legacy)
-  if ok and type(entries)=='table' then
-    for _,entry in ipairs(entries) do
-      local name=type(entry)=='table' and entry.name
-      if type(name)=='string' and (name:match('^retroachievements%-%d+%.json$') or name:match('^ra%-catalog%-%d+%.json$')) then M.resolve(name) end
-    end
-  end
-  local env=M.resolve('.env')
-  if not fs.is_file(env) then
-    utils.write_file(env,'twitch_client_id=\ntwitch_client_secret=\n')
-  end
+  local env=M.path('.env')
+  if not fs.is_file(env) then download_env(env) end
 end
 return M
 end
@@ -270,7 +260,7 @@ local function save(data)
   return true
 end
 function M.get()
-  local _,_,source,metadataPath=paths();local path=require('phalk_config').resolve('links.json');local stored=read(path)
+  local _,path,source,metadataPath=paths();local stored=read(path)
   if fs.is_file(path) and (not stored or type(stored.links)~='table') then return {version=2,links={},error='The links file is invalid. Existing data was left intact.'} end
   if stored and type(stored.links)=='table' and tonumber(stored.version or 0)>=2 then return stored end
   local links=stored and type(stored.links)=='table' and stored.links or {}
@@ -405,7 +395,7 @@ local token,expires,token_id,token_secret,auth_retry,failed_id,failed_secret
 local cache={}
 local function encode(s) return (tostring(s):gsub('([^%w%-%_%.%~])',function(c)return string.format('%%%02X',c:byte())end)) end
 local function credentials()
-  local p=require('phalk_config').resolve('.env')
+  local p=require('phalk_config').path('.env')
   local raw=utils.read_file(p);if type(raw)~='string' then return end
   local values={}
   for line in (raw..'\n'):gmatch('(.-)\r?\n') do
